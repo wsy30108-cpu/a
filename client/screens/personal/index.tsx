@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from "react";
+import React, { useState, useCallback, useEffect, useRef } from "react";
 import {
   View,
   Text,
@@ -9,6 +9,7 @@ import {
   Modal,
   Platform,
   StyleSheet,
+  ActivityIndicator,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useFocusEffect } from "expo-router";
@@ -77,6 +78,11 @@ export default function PersonalSpaceScreen() {
   const [structuredConfigs, setStructuredConfigs] = useState<StructuredConfig[]>([]);
   const [currentResult, setCurrentResult] = useState<StructuredResult | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [isAutoGenerating, setIsAutoGenerating] = useState(false);
+  const [autoGenerateError, setAutoGenerateError] = useState<string | null>(null);
+  const [autoGenerateRole, setAutoGenerateRole] = useState<string | null>(null);
+  const [structuredConfigsLoaded, setStructuredConfigsLoaded] = useState(false);
+  const hasTriedAutoGenerate = useRef(false);
   const [showKeywordModal, setShowKeywordModal] = useState(false);
   const [showSourceModal, setShowSourceModal] = useState(false);
   const [newKeyword, setNewKeyword] = useState("");
@@ -98,8 +104,7 @@ export default function PersonalSpaceScreen() {
     try {
       const data = await api.get<{ configs: StructuredConfig[] }>("/api/v1/structured/configs");
       setStructuredConfigs(data.configs);
-      
-      // 如果有配置，获取最新结果
+
       if (data.configs.length > 0) {
         const resultsData = await api.get<{ results: StructuredResult[] }>(
           `/api/v1/structured/results?configId=${data.configs[data.configs.length - 1].id}`
@@ -110,6 +115,36 @@ export default function PersonalSpaceScreen() {
       }
     } catch (e) {
       console.warn("fetch structured configs error", e);
+    } finally {
+      setStructuredConfigsLoaded(true);
+    }
+  }, []);
+
+  // 新用户首次进入结构化Tab：根据当前用户角色自动用大模型生成一版默认页面
+  const autoGenerateForRole = useCallback(async () => {
+    if (hasTriedAutoGenerate.current) return;
+    hasTriedAutoGenerate.current = true;
+    setIsAutoGenerating(true);
+    setAutoGenerateError(null);
+    try {
+      const resp = await api.post<{
+        success: boolean;
+        config: StructuredConfig;
+        result: StructuredResult;
+        role?: string;
+      }>("/api/v1/structured/auto-generate-for-role", {});
+      if (resp?.success && resp.config && resp.result) {
+        setStructuredConfigs((prev) => [...prev, resp.config]);
+        setCurrentResult(resp.result);
+        if (resp.role) setAutoGenerateRole(resp.role);
+      } else {
+        setAutoGenerateError("自动生成失败，请稍后重试");
+      }
+    } catch (e) {
+      console.warn("auto generate for role error", e);
+      setAutoGenerateError("自动生成失败，请稍后重试");
+    } finally {
+      setIsAutoGenerating(false);
     }
   }, []);
 
@@ -119,6 +154,18 @@ export default function PersonalSpaceScreen() {
       fetchStructuredConfigs();
     }, [fetchArticles, fetchStructuredConfigs])
   );
+
+  useEffect(() => {
+    if (
+      feedTab === "structured" &&
+      structuredConfigsLoaded &&
+      structuredConfigs.length === 0 &&
+      !isAutoGenerating &&
+      !hasTriedAutoGenerate.current
+    ) {
+      autoGenerateForRole();
+    }
+  }, [feedTab, structuredConfigsLoaded, structuredConfigs.length, isAutoGenerating, autoGenerateForRole]);
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -284,7 +331,7 @@ export default function PersonalSpaceScreen() {
               </TouchableOpacity>
             )}
           </View>
-          
+
           {/* Tab 切换 */}
           <View style={{ flexDirection: "row", marginTop: 12, gap: 8 }}>
             <TouchableOpacity
@@ -434,8 +481,8 @@ export default function PersonalSpaceScreen() {
         {/* 结构化内容 */}
         {feedTab === 'structured' && (
           <View style={{ paddingHorizontal: 20 }}>
-            {structuredConfigs.length === 0 ? (
-              <TouchableOpacity
+            {isAutoGenerating ? (
+              <View
                 style={{
                   backgroundColor: COLORS.surface,
                   borderRadius: 16,
@@ -448,12 +495,9 @@ export default function PersonalSpaceScreen() {
                       shadowOpacity: 0.06,
                       shadowRadius: 12,
                     },
-                    android: {
-                      elevation: 3,
-                    },
+                    android: { elevation: 3 },
                   }),
                 }}
-                onPress={() => router.push("/structured-settings")}
               >
                 <View style={{
                   width: 56,
@@ -464,17 +508,107 @@ export default function PersonalSpaceScreen() {
                   alignItems: "center",
                   marginBottom: 12,
                 }}>
-                  <Feather name="plus" size={28} color={COLORS.primary} />
+                  <ActivityIndicator size="small" color={COLORS.primary} />
                 </View>
                 <Text style={{ fontSize: 16, fontWeight: "600", color: COLORS.textPrimary, marginBottom: 4 }}>
-                  创建输出结构
+                  正在为您定制结构化页面
                 </Text>
-                <Text style={{ fontSize: 14, color: COLORS.textSecondary, textAlign: "center" }}>
-                  导入文档或自定义结构{'\n'}AI 将按结构整理信息
+                <Text style={{ fontSize: 14, color: COLORS.textSecondary, textAlign: "center", lineHeight: 20 }}>
+                  AI 正在根据您的角色{'\n'}自动整理今日信息
                 </Text>
-              </TouchableOpacity>
+              </View>
+            ) : structuredConfigs.length === 0 ? (
+              <View
+                style={{
+                  backgroundColor: COLORS.surface,
+                  borderRadius: 16,
+                  padding: 24,
+                  alignItems: "center",
+                  ...Platform.select({
+                    ios: {
+                      shadowColor: "#000",
+                      shadowOffset: { width: 0, height: 2 },
+                      shadowOpacity: 0.06,
+                      shadowRadius: 12,
+                    },
+                    android: { elevation: 3 },
+                  }),
+                }}
+              >
+                <View style={{
+                  width: 56,
+                  height: 56,
+                  borderRadius: 28,
+                  backgroundColor: COLORS.primary + "15",
+                  justifyContent: "center",
+                  alignItems: "center",
+                  marginBottom: 12,
+                }}>
+                  <Feather name={autoGenerateError ? "alert-circle" : "plus"} size={28} color={COLORS.primary} />
+                </View>
+                <Text style={{ fontSize: 16, fontWeight: "600", color: COLORS.textPrimary, marginBottom: 4 }}>
+                  {autoGenerateError ? "自动生成失败" : "创建输出结构"}
+                </Text>
+                <Text style={{ fontSize: 14, color: COLORS.textSecondary, textAlign: "center", marginBottom: 16 }}>
+                  {autoGenerateError ? autoGenerateError : "导入文档或自定义结构\nAI 将按结构整理信息"}
+                </Text>
+                <View style={{ flexDirection: "row", gap: 12 }}>
+                  {autoGenerateError ? (
+                    <TouchableOpacity
+                      style={{
+                        paddingHorizontal: 16,
+                        paddingVertical: 10,
+                        borderRadius: 10,
+                        backgroundColor: COLORS.primary,
+                      }}
+                      onPress={() => {
+                        hasTriedAutoGenerate.current = false;
+                        autoGenerateForRole();
+                      }}
+                    >
+                      <Text style={{ color: "#fff", fontSize: 14, fontWeight: "600" }}>重新生成</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                  <TouchableOpacity
+                    style={{
+                      paddingHorizontal: 16,
+                      paddingVertical: 10,
+                      borderRadius: 10,
+                      backgroundColor: autoGenerateError ? COLORS.inset : COLORS.primary,
+                    }}
+                    onPress={() => router.push("/structured-settings")}
+                  >
+                    <Text style={{
+                      color: autoGenerateError ? COLORS.textPrimary : "#fff",
+                      fontSize: 14,
+                      fontWeight: "600",
+                    }}>
+                      自定义结构
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
             ) : currentResult ? (
               <View>
+                {autoGenerateRole ? (
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 8,
+                      backgroundColor: COLORS.primary + "15",
+                      borderRadius: 12,
+                      paddingHorizontal: 12,
+                      paddingVertical: 10,
+                      marginBottom: 12,
+                    }}
+                  >
+                    <Feather name="cpu" size={16} color={COLORS.primary} />
+                    <Text style={{ flex: 1, fontSize: 13, color: COLORS.primary, lineHeight: 18 }}>
+                      已为「{autoGenerateRole}」自动生成默认结构化页面，可在右上角设置中调整
+                    </Text>
+                  </View>
+                ) : null}
                 <View style={{
                   backgroundColor: COLORS.surface,
                   borderRadius: 16,
@@ -675,7 +809,7 @@ export default function PersonalSpaceScreen() {
                   fontSize: 15,
                   color: COLORS.textPrimary,
                 }}
-                placeholder="如：财新网"
+                placeholder="如:财新网"
                 placeholderTextColor={COLORS.textPlaceholder}
                 value={newSourceName}
                 onChangeText={setNewSourceName}
