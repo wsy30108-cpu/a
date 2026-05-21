@@ -251,3 +251,31 @@ import { Screen } from '../../../components/Screen';
 ## 本地开发
 
 `coze dev`：用来首次启动前后端服务，也可以用来重启前后端服务（该命令会先尝试杀掉占用端口的进程，再启动服务）
+
+## Cursor Cloud specific instructions
+
+### Services overview
+
+| Service | Command | Port | Notes |
+|---------|---------|------|-------|
+| Express.js API | `cd server && SERVER_PORT=9091 npx tsx watch ./src/index.ts` | 9091 | All data is in-memory; no database needed |
+| Expo Web Dev | `cd client && EXPO_PUBLIC_BACKEND_BASE_URL=http://localhost:9091 npx expo start --web --clear --port 5000` | 5000 | Set `EXPO_NO_DEPENDENCY_VALIDATION=1` to skip network checks |
+
+### Starting services without `coze` CLI
+
+The `coze` CLI is not available in Cloud Agent VMs. Start services manually:
+
+1. **Express server** (background): `cd server && SERVER_PORT=9091 npx tsx watch ./src/index.ts`
+2. **Expo web** (background): `cd client && EXPO_PUBLIC_BACKEND_BASE_URL=http://localhost:9091 EXPO_NO_DEPENDENCY_VALIDATION=1 npx expo start --web --clear --port 5000`
+
+Alternatively, `pnpm dev` at the workspace root runs `.cozeproj/scripts/dev_run.sh`, which starts both services. However, in Cloud Agent VMs the `coze dev` shortcut is unavailable.
+
+### Lint and type-check
+
+See the "如何进行静态校验" section above. Two pre-existing TypeScript errors exist in vendored `client/heroui/` code (`captureStackTrace` and `NodeJS.Timeout`); these are not user code and can be ignored.
+
+### Gotchas
+
+- The `.npmrc` registry is `https://registry.npmmirror.com` (Chinese mirror). If network issues occur during `pnpm install`, retry.
+- The client `postinstall` hook runs `install-missing-deps.js` via depcheck. This is automatic and requires no manual action.
+- The `EXPO_PUBLIC_BACKEND_BASE_URL` env var must be set before starting Expo so the client proxies API calls to the Express server correctly.
