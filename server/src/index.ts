@@ -811,6 +811,111 @@ app.post('/api/v1/structured/generate', async (req: Request, res: Response) => {
   }
 });
 
+// 根据当前用户角色（identity）自动生成一版结构化页面
+// 用于新用户首次进入"结构化"Tab 时的默认展示
+app.post('/api/v1/structured/auto-generate-for-role', async (req: Request, res: Response) => {
+  try {
+    // 1. 取当前用户身份；如果还没完成 onboarding 则用一个通用角色兜底
+    const identity = userConfig.identity;
+    const roleName = identity?.name || '通用信息分析师';
+    const roleDescription = identity?.description || '关注综合信息整理与分析';
+    const roleKeywords = identity?.recommendedKeywords || userConfig.keywords.map(k => k.word);
+
+    // 2. 取当前可用文章作为生成素材（按热度排序的若干篇）
+    const sourceArticles = [...aggregatedArticles]
+      .sort((a, b) => b.heat - a.heat)
+      .slice(0, 10);
+
+    const customHeaders = HeaderUtils.extractForwardHeaders(req.headers as Record<string, string>);
+    const llmConfig = new Config();
+    const client = new LLMClient(llmConfig, customHeaders);
+
+    // 3. 第一步：让 LLM 根据角色推断一个合适的输出结构
+    const structurePrompt = `你是一个专业的信息架构师。请根据用户的职业角色和关注方向，设计一份**适合该角色阅读的结构化信息整理框架**。
+
+输出要求：
+1. 仅返回JSON，不要任何额外文字
+2. JSON 格式如下：
+{
+  "structure": "一级标题1|一级标题2|一级标题3|一级标题4|一级标题5"
+}
+3. 使用竖线"|"分隔不同章节
+4. 章节数量建议 4-6 个
+5. 章节命名要符合该角色的专业语境，能体现其工作关注点
+6. 使用中文`;
+
+    const structureUserPrompt = `用户角色：${roleName}
+角色说明：${roleDescription}
+关注关键词：${roleKeywords.join('、') || '无'}
+
+请为该角色设计一份用于每日信息整理的结构化框架。`;
+
+    const structureResponse = await client.invoke([
+      { role: 'system', content: structurePrompt },
+      { role: 'user', content: structureUserPrompt },
+    ], { model: 'doubao-seed-2-0-pro-260215', temperature: 0.4 });
+
+    let outputStructure = '';
+    try {
+      const jsonMatch = structureResponse.content.match(/\{[\s\S]*\}/);
+      if (jsonMatch) {
+        outputStructure = JSON.parse(jsonMatch[0]).structure || '';
+      }
+    } catch {
+      outputStructure = '';
+    }
+    if (!outputStructure) {
+      outputStructure = '一、今日要闻速览|二、行业核心动态|三、关键数据与指标|四、深度洞察|五、信息来源';
+    }
+
+    const newConfig: StructuredConfig = {
+      id: `config-${Date.now()}`,
+      outputStructure,
+      style: 'default',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    structuredConfigs.push(newConfig);
+
+    // 4. 第二步：让 LLM 根据上述结构 + 当前文章生成 HTML
+    const articlesContent = sourceArticles.map((a, i) =>
+      `[文章${i + 1}]\n标题: ${a.title}\n来源: ${a.sources.map(s => s.name).join(', ')}\n要点: ${a.summary}\n发布时间: ${a.publishedAt}`
+    ).join('\n\n');
+
+    const generatePrompt = `你是一个专业的信息结构化专家，正在为一位"${roleName}"整理今日的信息聚合页面。
+
+输出要求：
+1. 使用语义化的HTML标签（h2, h3, p, ul, li, table 等）
+2. 严格按照给定结构组织内容，每个一级标题对应一个 <h2> 段
+3. 内容要贴合该角色的关注点，突出对其决策有价值的信息
+4. 适当使用CSS样式内联（style属性），保持美观
+5. 颜色使用柔和的薰衣草紫色系（主色 #6C63FF），背景白色
+6. 只输出HTML内容，不要包含\`\`\`html等代码块标记
+7. 顶部加一个简短的欢迎语，提示这是"为${roleName}定制的结构化信息聚合"
+
+目标输出结构：${outputStructure}`;
+
+    const generateResponse = await client.invoke([
+      { role: 'system', content: generatePrompt },
+      { role: 'user', content: `请根据以上结构和角色定位，把下面的文章整理成结构化HTML：\n\n${articlesContent}` },
+    ], { model: 'doubao-seed-2-0-pro-260215', temperature: 0.5 });
+
+    const result: StructuredResult = {
+      id: `result-${Date.now()}`,
+      configId: newConfig.id,
+      htmlContent: generateResponse.content.replace(/```html\n?|```\n?/g, ''),
+      sourceArticles: sourceArticles.map(a => a.title),
+      createdAt: new Date().toISOString(),
+    };
+    structuredResults.push(result);
+
+    res.json({ success: true, config: newConfig, result, role: roleName });
+  } catch (error) {
+    console.error('Auto generate for role error:', error);
+    res.status(500).json({ error: '自动生成结构化页面失败' });
+  }
+});
+
 // 获取结构化结果列表
 app.get('/api/v1/structured/results', (req: Request, res: Response) => {
   const { configId } = req.query;
